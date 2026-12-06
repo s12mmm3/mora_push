@@ -6,6 +6,7 @@ from nonebot_plugin_uninfo import Uninfo
 from nonebot.plugin import PluginMetadata
 
 from zhenxun.configs.utils import Command, PluginExtraData
+from zhenxun.configs.config import BotConfig
 from zhenxun.services.log import logger
 from zhenxun.utils._image_template import ImageTemplate
 from zhenxun.utils.enum import PluginType
@@ -132,7 +133,9 @@ async def mora_get(session: Uninfo, arparma: Arparma, query_date: datetime.date,
     type: SceneType = session.scene.type
     try:
         await MessageUtils.build_message([f"正在获取 {get_date_str(query_date)} 的 mora 新专辑"]).send()
-        albums = await MoraReleaseChecker.get_albums(target_date = query_date, region = region)
+        albums = await MoraReleaseChecker.get_albums(
+            target_date=query_date, region=region, proxy=BotConfig.system_proxy
+        )
         user_id = id if type == SceneType.PRIVATE else None
         group_id = id if type == SceneType.GROUP else None
         
@@ -187,6 +190,7 @@ async def daily_check_mora_new_songs():
             albums = await MoraReleaseChecker.get_albums(
                 target_date=target_date,
                 region="jpn",
+                proxy=BotConfig.system_proxy,
             )
         except MoraFetchError as exc:
             logger.error(f"mora 拉取不完整，放弃本次结果：{exc}")

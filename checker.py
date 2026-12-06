@@ -1,12 +1,11 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import date, datetime
 import logging
 import time
 from typing import Any
 
 import aiohttp
-
-from zhenxun.configs.config import BotConfig
 
 FETCH_PAGE_TIME = 5
 FETCH_ATTEMPTS = 3
@@ -19,6 +18,16 @@ logger = logging.getLogger(__name__)
 
 class MoraFetchError(RuntimeError):
     """Mora 分页获取失败，不能将结果视为完整列表。"""
+
+
+@dataclass
+class MoraReleaseResult:
+    """单次完整查询的结果；product_count 为去重前的当日商品数。"""
+
+    albums: list[dict[str, Any]]
+    pages_read: int
+    total_pages: int
+    product_count: int
 
 
 class MoraReleaseChecker:
@@ -61,7 +70,12 @@ class MoraReleaseChecker:
 
     @staticmethod
     async def fetch_page(
-        session: aiohttp.ClientSession, region: str, page: int, timestamp: int
+        session: aiohttp.ClientSession,
+        region: str,
+        page: int,
+        timestamp: int,
+        *,
+        proxy: str | None = None,
     ) -> dict[str, Any]:
         region = MoraReleaseChecker.normalize_region(region)
         url = (
@@ -70,7 +84,7 @@ class MoraReleaseChecker:
         )
         for attempt in range(FETCH_ATTEMPTS):
             try:
-                async with session.get(url, proxy=BotConfig.system_proxy) as response:
+                async with session.get(url, proxy=proxy) as response:
                     response.raise_for_status()
                     data = await response.json()
                 return MoraReleaseChecker.validate_page(data)
@@ -110,20 +124,42 @@ class MoraReleaseChecker:
         target_date: date,
         region: str | None = None,
         deduplicate: bool = True,
+        *,
+        proxy: str | None = None,
     ) -> list[dict[str, Any]]:
         """按发行日筛选作品；任何必要分页失败都会报错，不返回残缺结果。"""
+        result = await cls.get_albums_with_stats(
+            target_date, region, deduplicate, proxy=proxy
+        )
+        return result.albums
+
+    @classmethod
+    async def get_albums_with_stats(
+        cls,
+        target_date: date,
+        region: str | None = None,
+        deduplicate: bool = True,
+        *,
+        proxy: str | None = None,
+    ) -> MoraReleaseResult:
+        """返回发行列表和本次分页统计；默认直连，代理由调用方提供。
+
+        要先按厂牌等条件筛选时，传入 deduplicate=False，再对筛选结果去重。
+        """
         region = cls.normalize_region(region)
         timestamp = time.time_ns() // 1_000_000
         albums = []
+        pages_read = 0
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             # 先读取第一页，避免不知道总页数时请求不存在的分页。
-            first = await cls.fetch_page(session, region, 1, timestamp)
+            first = await cls.fetch_page(session, region, 1, timestamp, proxy=proxy)
             max_page = first["splitFileCnt"]
             results = [first]
             next_page = 2
             while True:
                 for data in results:
+                    pages_read += 1
                     for album in data["newReleaseList"]:
                         if cls.release_date(album) == target_date:
                             albums.append(album)
@@ -138,7 +174,7 @@ class MoraReleaseChecker:
                 end_page = min(next_page + FETCH_PAGE_TIME - 1, max_page)
                 batch = await asyncio.gather(
                     *(
-                        cls.fetch_page(session, region, page, timestamp)
+                        cls.fetch_page(session, region, page, timestamp, proxy=proxy)
                         for page in range(next_page, end_page + 1)
                     ),
                     return_exceptions=True,
@@ -151,4 +187,9 @@ class MoraReleaseChecker:
                     results.append(result)
                 next_page = end_page + 1
 
-        return cls.deduplicate_works(albums) if deduplicate else albums
+        return MoraReleaseResult(
+            albums=cls.deduplicate_works(albums) if deduplicate else albums,
+            pages_read=pages_read,
+            total_pages=max_page,
+            product_count=len(albums),
+        )
